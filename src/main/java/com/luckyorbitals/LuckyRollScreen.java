@@ -9,6 +9,8 @@ import net.minecraft.sound.SoundEvent;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.text.Text;
 
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Map;
 import java.util.Random;
 
@@ -36,11 +38,19 @@ public class LuckyRollScreen extends Screen {
 	private int tab;
 	private boolean started;
 
+	// ---- animation timeline: spin, then one cutscene stage per card (lowest rarity first) ----
 	private long rollStart;
 	private long spinMs;
-	private long cutMs;
-	private boolean cutSoundPlayed;
-	private long revealedAt = -1;
+	private long totalMs;
+	/** order[k] = index of the card revealed in stage k. */
+	private final int[] order = new int[2];
+	private final long[] stageDur = new long[2];
+	private final boolean[] startSounded = new boolean[2];
+	private final boolean[] revealSounded = new boolean[2];
+	/** When each card (by card index) was revealed, or -1. */
+	private final long[] cardRevealedAt = {-1, -1};
+	private boolean allRevealedFired;
+
 	private long claimAt = -1;
 	private boolean missingWarned;
 
@@ -95,9 +105,11 @@ public class LuckyRollScreen extends Screen {
 					// reopened after the reveal already played: show it immediately, no replay
 					long now = System.currentTimeMillis();
 					computeTimings();
-					rollStart = now - spinMs - cutMs - 1;
-					cutSoundPlayed = true;
-					revealedAt = now - 10_000;
+					rollStart = now - totalMs - 1;
+					Arrays.fill(startSounded, true);
+					Arrays.fill(revealSounded, true);
+					Arrays.fill(cardRevealedAt, now - 10_000);
+					allRevealedFired = true;
 					if (RollState.forced) claimAt = now + 800;
 				} else {
 					beginAnimation();
@@ -109,18 +121,32 @@ public class LuckyRollScreen extends Screen {
 
 	// ---- roll flow ----
 
+	/** Builds the timeline: spin, then each card's own cutscene, lowest rarity first. */
 	private void computeTimings() {
-		Orbital.Rarity top = RollState.topRarity();
+		final Orbital[] cur = RollState.current;
+		int n = cur.length;
+
+		Integer[] idx = new Integer[n];
+		for (int i = 0; i < n; i++) idx[i] = i;
+		Arrays.sort(idx, Comparator.comparingInt(i -> cur[i].rarity.ordinal()));
+
 		spinMs = Math.max(150L, (long) (BASE_SPIN_MS * Progress.spinFactor()));
-		cutMs = (long) (Cutscenes.durationMs(top) * Progress.cutsceneFactor());
+		totalMs = spinMs;
+		for (int k = 0; k < n; k++) {
+			order[k] = idx[k];
+			stageDur[k] = (long) (Cutscenes.durationMs(cur[order[k]].rarity) * Progress.cutsceneFactor());
+			totalMs += stageDur[k];
+		}
 	}
 
 	private void beginAnimation() {
 		computeTimings();
 		rollStart = System.currentTimeMillis();
-		cutSoundPlayed = false;
-		revealedAt = -1;
 		claimAt = -1;
+		allRevealedFired = false;
+		Arrays.fill(startSounded, false);
+		Arrays.fill(revealSounded, false);
+		Arrays.fill(cardRevealedAt, -1);
 		for (int i = 0; i < spinFaces.length; i++) spinFaces[i] = Orbital.randomForSpin();
 		lastFaceSwap = rollStart;
 	}
@@ -132,12 +158,35 @@ public class LuckyRollScreen extends Screen {
 	}
 
 	private boolean isRevealed() {
-		return RollState.current != null && System.currentTimeMillis() - rollStart >= spinMs + cutMs;
+		return RollState.current != null && System.currentTimeMillis() - rollStart >= totalMs;
+	}
+
+	/** -1 = spinning, 0..n-1 = that stage's cutscene is playing, n = everything revealed. */
+	private int stageAt(long el) {
+		if (el < spinMs) return -1;
+		long t = el - spinMs;
+		long acc = 0;
+		int n = RollState.current.length;
+		for (int k = 0; k < n; k++) {
+			if (t < acc + stageDur[k]) return k;
+			acc += stageDur[k];
+		}
+		return n;
+	}
+
+	private double stageProgress(long el, int stage) {
+		long t = el - spinMs;
+		for (int k = 0; k < stage; k++) t -= stageDur[k];
+		if (stageDur[stage] <= 0) return 0;
+		return Math.max(0.0, Math.min(1.0, (double) t / stageDur[stage]));
 	}
 
 	private void reject() {
-		if (RollState.current == null || RollState.forced || RollState.rejects >= RollState.maxRejects) return;
-		RollState.rejects++;
+		if (RollState.current == null || RollState.forced) return;
+		// a reroll uses one reroll per card, so Two Rolls at Once costs 2
+		int cost = RollState.current.length;
+		if (RollState.rejects + cost > RollState.maxRejects) return;
+		RollState.rejects += cost;
 		RollState.rerollAll();
 		RollState.revealed = false;
 		if (RollState.rejects >= RollState.maxRejects) {
@@ -165,7 +214,6 @@ public class LuckyRollScreen extends Screen {
 			mc.player.sendMessage(Text.literal("§b[Lucky Orbitals] §fBanked in your Vault: §e" + names), false);
 		}
 		RollState.reset();
-		revealedAt = -1;
 		claimAt = -1;
 		playSound(SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 0.7f, 1.0f);
 		updateButtons();
@@ -245,7 +293,7 @@ public class LuckyRollScreen extends Screen {
 		vaultBtn.visible = onRoll && active && !forced;
 		vaultBtn.active = ready;
 		rejectBtn.visible = onRoll && active && !forced;
-		rejectBtn.active = ready && RollState.rejects < RollState.maxRejects;
+		rejectBtn.active = ready && RollState.rejects + n <= RollState.maxRejects;
 
 		claimBtn.setX(x + 12);
 		if (forced) {
@@ -284,10 +332,8 @@ public class LuckyRollScreen extends Screen {
 		}
 	}
 
-	private void onRevealed(long now) {
-		revealedAt = now;
-		RollState.revealed = true;
-		switch (RollState.topRarity()) {
+	private void playRevealSound(Orbital.Rarity r) {
+		switch (r) {
 			case RARE -> playSound(SoundEvents.ENTITY_PLAYER_LEVELUP, 1.6f, 0.7f);
 			case EPIC -> playSound(SoundEvents.ENTITY_PLAYER_LEVELUP, 0.9f, 1.0f);
 			case LEGENDARY -> {
@@ -296,24 +342,39 @@ public class LuckyRollScreen extends Screen {
 			}
 			default -> { }
 		}
+	}
+
+	private void onAllRevealed(long now) {
+		RollState.revealed = true;
 		if (RollState.forced) claimAt = now + FORCED_CLAIM_DELAY_MS;
 		updateButtons();
 	}
 
-	/** Advances sounds/reveal state even while the Upgrades tab is open. */
+	/** Advances stage sounds and reveal state, even while the Upgrades tab is open. */
 	private void advance(long now) {
-		if (RollState.current == null) return;
-		long el = now - rollStart;
-		boolean spinning = el < spinMs;
-		boolean inCutscene = !spinning && el < spinMs + cutMs;
-		boolean revealed = !spinning && !inCutscene;
+		Orbital[] cur = RollState.current;
+		if (cur == null) return;
+		int n = cur.length;
+		int stage = stageAt(now - rollStart);
 
-		if (inCutscene && !cutSoundPlayed) {
-			cutSoundPlayed = true;
-			playCutsceneStartSound(RollState.topRarity());
+		// stages before the current one are finished: reveal those cards
+		int doneStages = stage < 0 ? 0 : Math.min(stage, n);
+		for (int k = 0; k < doneStages; k++) {
+			if (!revealSounded[k]) {
+				revealSounded[k] = true;
+				cardRevealedAt[order[k]] = now;
+				playRevealSound(cur[order[k]].rarity);
+			}
 		}
-		if (revealed && revealedAt < 0) {
-			onRevealed(now);
+
+		if (stage >= 0 && stage < n && !startSounded[stage]) {
+			startSounded[stage] = true;
+			playCutsceneStartSound(cur[order[stage]].rarity);
+		}
+
+		if (stage == n && !allRevealedFired) {
+			allRevealedFired = true;
+			onAllRevealed(now);
 		}
 	}
 
@@ -377,11 +438,21 @@ public class LuckyRollScreen extends Screen {
 			return;
 		}
 
+		int n = cur.length;
 		long el = now - rollStart;
 		boolean spinning = el < spinMs;
-		boolean inCutscene = !spinning && el < spinMs + cutMs;
-		boolean revealed = !spinning && !inCutscene;
+		int stage = stageAt(el);
+		boolean allDone = stage == n;
 		Orbital.Rarity top = RollState.topRarity();
+
+		// the card whose cutscene is playing right now (stages with no cutscene are skipped)
+		int activeCard = (stage >= 0 && stage < n) ? order[stage] : -1;
+		Orbital.Rarity activeRarity = activeCard >= 0 ? cur[activeCard].rarity : null;
+		double p = activeCard >= 0 ? stageProgress(el, stage) : 0;
+
+		// position of each card in the reveal order
+		int[] pos = new int[n];
+		for (int k = 0; k < n; k++) pos[order[k]] = k;
 
 		if (spinning) {
 			long gap = 50 + (el * 160 / spinMs);
@@ -391,44 +462,58 @@ public class LuckyRollScreen extends Screen {
 			}
 		}
 
-		int accent = (revealed || inCutscene) ? top.color : PANEL_BORDER;
+		int accent = PANEL_BORDER;
+		if (activeRarity != null) accent = activeRarity.color;
+		else if (allDone) accent = top.color;
 		ctx.fill(x, y, x + PANEL_W, y + 3, accent);
 
-		// small shake during the big cutscenes
+		// small shake during Epic and Legendary cutscenes, on the card being revealed
 		int sx = 0, sy = 0;
-		double p = (inCutscene && cutMs > 0) ? (double) (el - spinMs) / cutMs : 0;
-		if (inCutscene && p > 0.3 && (top == Orbital.Rarity.EPIC || top == Orbital.Rarity.LEGENDARY)) {
-			int amp = top == Orbital.Rarity.LEGENDARY ? 3 : 2;
+		if (activeRarity != null && p > 0.3
+			&& (activeRarity == Orbital.Rarity.EPIC || activeRarity == Orbital.Rarity.LEGENDARY)) {
+			int amp = activeRarity == Orbital.Rarity.LEGENDARY ? 3 : 2;
 			sx = shakeRandom.nextInt(amp * 2 + 1) - amp;
 			sy = shakeRandom.nextInt(amp * 2 + 1) - amp;
 		}
 
-		int n = cur.length;
 		int gapPx = 8;
 		int cw = (cardW - (n - 1) * gapPx) / n;
+		int activeCenterX = width / 2;
 		for (int i = 0; i < n; i++) {
-			int cx0 = cardX + i * (cw + gapPx) + sx;
-			int cy0 = cardY + sy;
+			boolean isActive = i == activeCard;
+			boolean revealed = !spinning && stage > pos[i];
+			int shakeX = isActive ? sx : 0;
+			int shakeY = isActive ? sy : 0;
+			int cx0 = cardX + i * (cw + gapPx) + shakeX;
+			int cy0 = cardY + shakeY;
 			int mid = cx0 + cw / 2;
-			Orbital shown = spinning ? spinFaces[i] : cur[i];
-			int border = revealed ? cur[i].rarity.color : (inCutscene ? top.color : PANEL_BORDER);
+			if (isActive) activeCenterX = cardX + i * (cw + gapPx) + cw / 2;
+
+			int border = PANEL_BORDER;
+			if (revealed) border = cur[i].rarity.color;
+			else if (isActive) border = cur[i].rarity.color;
 
 			ctx.fill(cx0 - 1, cy0 - 1, cx0 + cw + 1, cy0 + cardH + 1, border);
 			ctx.fill(cx0, cy0, cx0 + cw, cy0 + cardH, ROW_BG);
 
 			if (spinning) {
+				Orbital face = spinFaces[i];
 				ctx.drawCenteredTextWithShadow(textRenderer, Text.literal("Rolling..."), mid, cy0 + 24, TEXT_MUTED);
-				ctx.drawCenteredTextWithShadow(textRenderer, Text.literal(shown.displayName), mid, cy0 + 46, TEXT_MAIN);
-			} else if (inCutscene) {
-				ctx.drawCenteredTextWithShadow(textRenderer, Text.literal("Something big is coming..."), mid, cy0 + 30, TEXT_MUTED);
-				ctx.drawCenteredTextWithShadow(textRenderer, Text.literal("? ? ?"), mid, cy0 + 50, top.color);
-			} else {
-				ctx.drawCenteredTextWithShadow(textRenderer, Text.literal(shown.rarity.label.toUpperCase()),
-					mid, cy0 + 16, shown.rarity.color);
-				ctx.drawCenteredTextWithShadow(textRenderer, Text.literal(shown.displayName), mid, cy0 + 36, TEXT_MAIN);
+				ctx.drawCenteredTextWithShadow(textRenderer, Text.literal(face.displayName), mid, cy0 + 46, TEXT_MAIN);
+			} else if (revealed) {
+				Orbital o = cur[i];
+				ctx.drawCenteredTextWithShadow(textRenderer, Text.literal(o.rarity.label.toUpperCase()),
+					mid, cy0 + 16, o.rarity.color);
+				ctx.drawCenteredTextWithShadow(textRenderer, Text.literal(o.displayName), mid, cy0 + 36, TEXT_MAIN);
 				if (n == 1) {
-					ctx.drawCenteredTextWithShadow(textRenderer, Text.literal(shown.description), mid, cy0 + 56, TEXT_MUTED);
+					ctx.drawCenteredTextWithShadow(textRenderer, Text.literal(o.description), mid, cy0 + 56, TEXT_MUTED);
 				}
+			} else if (isActive) {
+				ctx.drawCenteredTextWithShadow(textRenderer, Text.literal("Something big is coming..."), mid, cy0 + 30, TEXT_MUTED);
+				ctx.drawCenteredTextWithShadow(textRenderer, Text.literal("? ? ?"), mid, cy0 + 50, cur[i].rarity.color);
+			} else {
+				ctx.drawCenteredTextWithShadow(textRenderer, Text.literal("Waiting..."), mid, cy0 + 30, TEXT_MUTED);
+				ctx.drawCenteredTextWithShadow(textRenderer, Text.literal("? ? ?"), mid, cy0 + 50, TEXT_MUTED);
 			}
 		}
 
@@ -437,16 +522,20 @@ public class LuckyRollScreen extends Screen {
 				Text.literal(n > 1 ? "FINAL ROLL — both are yours!" : "FINAL ROLL — it's yours!"),
 				width / 2, footerY, GOLD);
 		} else {
-			ctx.drawCenteredTextWithShadow(textRenderer,
-				Text.literal("Rerolls left: " + RollState.rerollsLeft() + " / " + RollState.maxRejects),
-				width / 2, footerY, TEXT_MUTED);
+			String footer = "Rerolls left: " + RollState.rerollsLeft() + " / " + RollState.maxRejects;
+			if (n > 1) footer += "  (" + n + " per reroll)";
+			ctx.drawCenteredTextWithShadow(textRenderer, Text.literal(footer), width / 2, footerY, TEXT_MUTED);
 		}
 
-		// cutscene effects and the post-reveal flash go over the panel but under the buttons
-		if (inCutscene) {
-			Cutscenes.draw(ctx, width, height, width / 2, cardY + cardH / 2, top, p, now);
-		} else if (revealed && revealedAt > 0) {
-			Cutscenes.drawPostFlash(ctx, width, height, top, now - revealedAt);
+		// each card's own cutscene (centered on that card) and post-reveal flash,
+		// drawn over the panel but under the buttons
+		if (activeRarity != null) {
+			Cutscenes.draw(ctx, width, height, activeCenterX, cardY + cardH / 2, activeRarity, p, now);
+		}
+		for (int i = 0; i < n; i++) {
+			if (cardRevealedAt[i] > 0) {
+				Cutscenes.drawPostFlash(ctx, width, height, cur[i].rarity, now - cardRevealedAt[i]);
+			}
 		}
 	}
 
