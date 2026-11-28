@@ -4,8 +4,9 @@
   "version": "${version}",
   "name": "Lucky Orbitals",
   "description": "Press J to roll a random Orbital+ weapon. Keep it or reject it and roll again.",
-  "authors": ["You"],
+  "authors": ["Silly_Dino11"],
   "license": "MIT",
+  "icon": "assets/luckyorbitals/icon.png",
   "environment": "client",
   "entrypoints": {
     "client": ["com.luckyorbitals.LuckyOrbitalsClient"]
@@ -14,9 +15,7 @@
     "fabricloader": ">=0.18.0",
     "minecraft": "~1.21.11",
     "java": ">=21",
-    "fabric-api": "*"
-  },
-  "recommends": {
+    "fabric-api": "*",
     "orbital": "*"
   }
 }
