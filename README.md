@@ -41,7 +41,7 @@ Open the **Upgrades** tab and spend rods from your Vault.
 | Two Rolls at Once | Roll Speed I | 2 Mafia, 1 Boss, 1 Wither | 2 cards per roll (both are yours) and 6 rerolls instead of 3 |
 
 With Two Rolls at Once, one Claim or Vault press applies to both cards, a reroll
-re-rolls both cards and counts as one use, and the cutscene follows the better card.
+re-rolls both cards and counts as two uses with two cards, and it does lowest rarity to the best being last.
 
 Upgrades and the Vault are **session-only**: they reset when you close the game.
 
