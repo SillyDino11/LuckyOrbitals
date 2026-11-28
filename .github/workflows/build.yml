@@ -1,38 +1,26 @@
-name: Build LuckyOrbitals JAR
-
-on:
-  push:
-    branches: [ "**" ]
-  workflow_dispatch:
-
+name: Build JAR
+on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Set up Java 21
-        uses: actions/setup-java@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
-
-      - name: Build mod JAR
-        run: |
-          WORKDIR="."
-          if [ ! -f "./gradlew" ] && [ -f "./LuckyOrbitals/gradlew" ]; then
-            WORKDIR="./LuckyOrbitals"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: wrapper
+      - run: |
+          if [ -f "./LuckyOrbitals/build.gradle" ] && [ ! -f "./build.gradle" ]; then cd LuckyOrbitals; fi
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew build --no-daemon
+          else
+            gradle build --no-daemon
           fi
-          cd "$WORKDIR"
-          chmod +x ./gradlew
-          ./gradlew build --no-daemon
-
-      - name: Upload built JAR artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: LuckyOrbitals-jar
           path: |
