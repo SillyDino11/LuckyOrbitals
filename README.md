@@ -67,9 +67,9 @@ install this mod (and Orbital+) get the menu, and they need permission from you
 2. In this folder run `gradle wrapper` once (or open it in IntelliJ), then `./gradlew build`.
 3. The jar is in `build/libs/lucky-orbitals-3.0.0.jar`. Drop it into `mods/`.
 
-No computer set up? Pushing to GitHub runs the included workflow
-(`.github/workflows/build.yml`), which builds the jar. Download it from the
-**Actions** tab.
+## Download
+Grab the latest jar from the [Releases](../../releases) page, then put it in your
+`mods` folder along with Fabric API and Orbital+. You don't need to build anything. But you can if you want.
 
 ## Customising
 - Add/remove orbitals or change rarity: `Orbital.java`
