@@ -16,7 +16,7 @@ Rarity odds: Common 50%, Uncommon 25%, Rare 14%, Epic 8%, Legendary 3%
 - You must be OP, or trusted with `/orbital permissions trust <you>`
   (singleplayer needs cheats enabled), because Keep runs the `/orbital give` command
 
-This mod is client-side. Orbital+ has no public API that I could find, so it
+This mod is client-side. So it
 talks to Orbital+ through its commands. On a server, Orbital+ only needs to be
 on the server; this mod only needs to be on your client.
 
