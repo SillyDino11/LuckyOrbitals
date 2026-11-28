@@ -16,3 +16,5 @@
     "java": ">=21",
     "fabric-api": "*"
     "orbital": "*"
+  }
+}
